@@ -6,3 +6,8 @@ dependencies = [
     "deepagents>=0.7.41",
     "langchain-groq>=1.2.1",
 ]
+
+[dependency-groups]
+dev = [
+    "ipykernel>=7.4.0",
+]
