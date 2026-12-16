@@ -32,6 +32,8 @@ def trace(messages):
         step = {"tipo": m.type, "texto": m.text}
         if reasoning := m.additional_kwargs.get("reasoning_content"):
             step["raciocinio"] = reasoning
+        if original := m.additional_kwargs.get("texto_modelo"):  # answer before agent.py fixed or flagged it
+            step["texto_modelo"] = original
         if calls := getattr(m, "tool_calls", None):
             step["chamadas"] = [{"nome": c["name"], "args": c["args"]} for c in calls]
         if m.type == "tool":

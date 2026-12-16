@@ -3,6 +3,7 @@
 Usage:  uv run agent/agent.py "Qual a posologia da varfarina em idosos?"
         uv run agent/agent.py --grafo     (saves the agent graph to docs/grafo_agente.png)
 Model:  CLINGATE_MODEL="provider:model" (default groq:openai/gpt-oss-120b; needs GROQ_API_KEY)
+Citations in the final answer are checked against the RCM text read (citacoes.py): one revision, then a warning.
 """
 import csv
 import functools
@@ -13,12 +14,16 @@ import subprocess
 import sys
 import unicodedata
 
+import citacoes
 from deepagents import create_deep_agent
+from langchain.agents.middleware import after_model
 from langchain.chat_models import init_chat_model
+from langchain_core.messages import HumanMessage
 from langchain_core.tools import tool
 
 CORPUS = pathlib.Path(__file__).resolve().parent.parent / "corpus"
 MODEL = os.environ.get("CLINGATE_MODEL", "groq:openai/gpt-oss-120b")
+MAX_REVISOES = 1  # ponytail: one revision; a second only if the runs show it fixes what the first did not
 HEADING = re.compile(r"^\s*(\d{1,2}(?:\.\d{1,2})?)\.?\s*[-–]?\s+[A-ZÁÉÍÓÚÂÊÔÃÕÇ]", re.M)
 
 SYSTEM_PROMPT = """És um assistente de referência clínica para médicos em Portugal.
@@ -116,10 +121,30 @@ def ler_seccao_rcm(medicamento: str, seccao: str) -> str:
     return f"[RCM {row['nome_comercial']} {row['dosagem']}, secção {seccao}]\n{text}"
 
 
+@after_model(can_jump_to=["model"])
+def verificar_citacoes(state, runtime):
+    """After each final answer: if a citation fails C1-C5, send the failures back to the model once; if they still
+    fail, append a warning for the doctor. 【RCM …】 becomes [RCM …]; the model's own text stays in texto_modelo."""
+    msgs, msg = state["messages"], state["messages"][-1]
+    if msg.type != "ai" or msg.tool_calls:
+        return None  # not the final answer yet
+    texto, problemas = citacoes.rever(msgs, manifest())
+    revisoes = sum(m.type == "human" and m.text.startswith(citacoes.PEDIDO) for m in msgs)
+    if problemas and revisoes < MAX_REVISOES:
+        return {"messages": [HumanMessage(citacoes.pedido(problemas))], "jump_to": "model"}
+    if problemas:
+        texto += citacoes.aviso(problemas)
+    if texto != msg.text:  # same id: replaces the model's message instead of adding one
+        return {"messages": [msg.model_copy(update={
+            "content": texto, "additional_kwargs": {**msg.additional_kwargs, "texto_modelo": msg.text}})]}
+    return None
+
+
 def build_agent(model=None):
     model = model or init_chat_model(MODEL, max_tokens=16000, max_retries=3, temperature=0,
                                      reasoning_effort="medium", model_kwargs={"seed": 42})
-    return create_deep_agent(model=model, tools=[ler_seccao_rcm], system_prompt=SYSTEM_PROMPT)
+    return create_deep_agent(model=model, tools=[ler_seccao_rcm], system_prompt=SYSTEM_PROMPT,
+                             middleware=[verificar_citacoes])
 
 
 if __name__ == "__main__":

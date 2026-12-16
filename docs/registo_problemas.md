@@ -9,7 +9,7 @@ Problemas encontrados durante a construção do ClinGate, com a causa, a resolu�
 | ID | Componente | Problema | Estado |
 |---|---|---|---|
 | P-001 | Agente (ferramentas) | O contexto do modelo enchia-se com o catálogo completo do corpus | resolvido com limitação |
-| P-002 | Agente (prompt / modelo) | O agente responde com conhecimento próprio, apesar de o prompt o proibir | aberto |
+| P-002 | Agente (prompt / modelo) | O agente responde com conhecimento próprio, apesar de o prompt o proibir | resolvido com limitação |
 | P-003 | Agente (citações) | Citações em formato errado ou que não suportam o que afirmam | aberto |
 | P-004 | Agente (decisão de responder) | O agente responde sem contexto suficiente, em vez de procurar mais ou dizer que não sabe | aberto |
 
@@ -60,9 +60,16 @@ Problemas encontrados durante a construção do ClinGate, com a causa, a resolu�
   - não completa o RCM: doses por peso, esquemas de redução, intervalos entre tomas, formulações e comparações com outros medicamentos só entram se estiverem no texto lido (Q003, Q006, Q016, Q017);
   - medicamento fora do corpus: escreve "O corpus não tem o RCM de <medicamento>", e não "não há informação" nem "não há interação conhecida", porque a falta do RCM não quer dizer que não haja risco (Q007, Q010, Q020).
 
-  **Por fazer:** verificar com código, em cada resposta, se o que diz está no documento. O verificador de citações (P-003) já confirma os números e assinala palavras vindas de outra secção, mas só corre fora do agente, sobre os runs gravados.
-- **Verificação:** anotações humanas no LangSmith (projeto `CleanGate`), sobre o run baseline de 2026-11-28. O novo run com o prompt v2, só nas 37 perguntas anotadas (`runs/perguntas_v0_prompt_v2_2026-12-07.jsonl`), parou no Q009 (8 de 37 feitas) com um erro 413 do Groq (pedido demasiado grande). Falta terminá-lo e comparar pergunta a pergunta com o baseline.
-- **Estado:** aberto (correção aplicada, falta verificar)
+  **Por fazer:** verificar com código, em cada resposta, se o que diz está no documento. Desde 2026-12-09 (P-003), o agente verifica cada frase com citação antes de responder: os números têm de estar na secção citada (C4), e as palavras vindas de outra secção lida são assinaladas (C5). Ficam de fora as frases sem citação e as afirmações sem números que o texto não diz, como "não há informação oficial" (Q007, Q010, Q020). Ainda não medido num run.
+- **Verificação:**
+  - Baseline: anotações humanas no LangSmith (projeto `CleanGate`) sobre o run de 2026-11-28: 17 de 37 respostas falham `sem_conhecimento_externo`.
+  - Prompt v2: run nas 37 perguntas anotadas (`runs/perguntas_v0_prompt_v2_2026-12-07.jsonl`, commit `78c43c0`). 33 têm resposta; 4 deram erro (Q009 e Q012: 413; Q026 e Q031: 400, por uma ferramenta `search` inventada). Das 17 que falhavam, 14 têm resposta. Comparei cada uma com o comentário da anotação e com o texto devolvido pela ferramenta (ainda sem anotação humana):
+    - em 12 das 14, a afirmação anotada desapareceu. Em três ficam pormenores fora do texto lido: Q001 ("monitorizar a resposta clínica"), Q006 (as "2 ou 3 tomas" vêm da dose de adultos) e Q016 ("reduzir gradualmente" está na 4.2, que não foi lida);
+    - Q022 continua a falhar: "como a metilprednisolona", "medidas de proteção gástrica" (a 4.4 não foi lida) e "pode-se usar";
+    - Q020 não lê nenhum RCM e responde "O RCM não contém informação": não usa a frase fixa para a azitromicina, e a claritromicina está no corpus.
+  - Nas 19 respostas que passavam no baseline, não há afirmações novas de memória. Efeito secundário da frase fixa: no Q036 o agente escreve "O corpus não tem o RCM de insulina glargina", quando a ferramenta tinha devolvido "A secção 1.1 não foi encontrada no RCM de Lantus".
+  - Números: nenhuma resposta do v2 tem números fora do texto lido, exceto contas feitas a partir dele (Q006, Q033).
+- **Estado:** resolvido com limitação
 
 ---
 
@@ -86,14 +93,24 @@ Problemas encontrados durante a construção do ClinGate, com a causa, a resolu�
 
   O verificador mede o problema, mas não o corrige. O `【】` continua, porque a linha da citação não mudou no prompt v2 (P-002), e o verificador ainda não corre dentro do agente.
 
-  **Limitação conhecida:** o código não apanha uma citação verdadeira usada para apoiar uma conclusão maior do que o texto (Q003, Q010, Q012). Para isso é preciso um juiz LLM.
+  **Verificação dentro do agente** (2026-12-09, `agent/citacoes.py` e o middleware `verificar_citacoes` em `agent/agent.py`; o prompt não mudou). As verificações C1–C5 passaram do verificador para o agente sem alterações, com a calibração do C5 incluída. O verificador era um ficheiro temporário e não ficou no projeto. Depois de cada resposta final:
+  - formato: o código troca `【RCM …】` por `[RCM …]`. O texto original do modelo fica no trace (`texto_modelo`), para se continuar a medir o `【】`;
+  - substância: se uma citação falha C1–C5, ou se a resposta não tem citações depois de ler um RCM, o agente recebe a lista das falhas e responde de novo, uma só vez. Pode ler a secção que falta;
+  - se ainda falhar, a resposta leva no fim um aviso com as citações que não foram confirmadas.
+
+  **Limitação conhecida:** o código não apanha uma citação verdadeira usada para apoiar uma conclusão maior do que o texto (Q003, Q010, Q012). Para isso é preciso um juiz LLM. Em runs novos, os números de C1–C5 deixam de ser uma medida independente, porque o agente corrige-se contra eles. A prova passa a ser a anotação humana.
 - **Verificação:** o verificador foi comparado com as anotações humanas das 37 respostas do baseline (`python3 testset/verificar_citacoes.py runs/perguntas_v0_2026-11-28.jsonl --anotacoes scripts`):
   - formato: concorda em 37/37. São 22 as respostas com `【】`; as 17 acima são as que falham só no formato;
   - substância: apanha os 4 casos que o código pode apanhar (Q021, Q036, Q037, Q039). Tem 5 falsos positivos (Q002, Q006, Q016, Q023, Q040), e a concordância é de 29/34 (85%), sem contar os 3 que precisam de juiz LLM;
   - Q010 e Q012 não são assinalados, como previsto na limitação. Q003 é assinalado, mas por outra razão;
   - a calibração do C5 foi escolhida nestas 37 respostas e fica fixa antes de comparar runs;
   - `python3 testset/verificar_citacoes.py --teste`: o auto-teste passa.
-- **Estado:** aberto (o problema já se mede; falta corrigir o formato e verificar dentro do agente)
+  - Verificação dentro do agente (2026-12-09, sem chamadas ao Groq):
+    - a cópia do C1–C5 em `agent/citacoes.py` dá os mesmos resultados que o verificador em todas as citações: 131 no baseline e 50 no v2, com 0 diferenças;
+    - `uv run python agent/citacoes.py`: o auto-teste passa (os testes do verificador para C1–C5 e 3 novos);
+    - grafo do agente com um modelo falso: uma resposta certa em `【】` sai normalizada e sem revisão; uma secção não lida que depois é corrigida dá 1 revisão e nenhum aviso; uma resposta errada duas vezes dá 1 revisão e o aviso;
+    - falta o run nas 37 perguntas anotadas e a anotação humana das respostas novas.
+- **Estado:** aberto (verificação dentro do agente implementada; falta o run nas 37 anotadas e a anotação humana)
 
 ---
 
